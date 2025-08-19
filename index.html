@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Single-file Coding Quiz (Frontend Only)</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;line-height:1.4}
+    body{max-width:900px;margin:20px auto;padding:18px;border-radius:10px;background:#fafafa;color:#111}
+    header{display:flex;align-items:center;gap:12px}
+    h1{font-size:20px;margin:0}
+    .controls, .quiz, .report{margin-top:18px;padding:12px;border-radius:8px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+    label{display:block;margin:8px 0 4px}
+    select,input[type=number]{padding:8px;border-radius:6px;border:1px solid #ddd}
+    button{padding:8px 12px;border-radius:8px;border:none;background:#0b74de;color:#fff;cursor:pointer}
+    .question{margin:12px 0;padding:10px;border-radius:6px;border:1px dashed #e3e3e3;background:#fff}
+    .options{margin-top:8px}
+    .option{display:block;margin:6px 0}
+    .meta{font-size:13px;color:#666;margin-top:8px}
+    .cheated{color:#aa0000;font-weight:700}
+    .small{font-size:13px;color:#666}
+    pre{background:#f4f4f4;padding:8px;border-radius:6px;overflow:auto}
+    .disabled{opacity:.6;pointer-events:none}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Single-file Coding Quiz (Frontend only)</h1>
+  </header>
+
+  <div class="controls">
+    <label>Choose language / topic</label>
+    <select id="lang">
+      <option value="javascript">JavaScript</option>
+      <option value="python">Python</option>
+      <option value="java">Java</option>
+      <option value="cpp">C++</option>
+      <option value="html">HTML/CSS</option>
+    </select>
+
+    <label>Number of questions</label>
+    <input type="number" id="qcount" value="5" min="1" max="20"/>
+
+    <label style="margin-top:8px">Use remote API? (optional)</label>
+    <div class="small">If you have a QuizAPI.io (or similar) key, paste it here and toggle "Use API". If not, leave blank and the app uses the built-in bank.</div>
+    <input type="text" id="apiKey" placeholder="Your QuizAPI key (optional)" style="width:100%;margin-top:8px"/>
+
+    <div style="margin-top:8px">
+      <label><input type="checkbox" id="useApi"/> Use remote API (requires valid key & CORS)</label>
+    </div>
+
+    <div style="margin-top:12px">
+      <button id="startBtn">Start Quiz</button>
+      <button id="resetBtn" style="background:#888;margin-left:8px">Reset</button>
+    </div>
+
+    <div class="meta" style="margin-top:12px">
+      <strong>Cheating policy:</strong> if the page loses focus or visibility (switch tabs, open new tab, or minimize), the exam ends immediately and is marked as <span class="cheated">CHEATED</span>.
+    </div>
+  </div>
+
+  <div id="quizArea" class="quiz" style="display:none"></div>
+
+  <div id="reportArea" class="report" style="display:none"></div>
+
+<script>
+/*
+ Single-file quiz app
+ - Tries remote QuizAPI if user toggles and provides API key (CORS permitting)
+ - Otherwise uses built-in question bank
+ - Cheating detection: visibilitychange + blur
+*/
+
+const LANG = document.getElementById('lang');
+const QCOUNT = document.getElementById('qcount');
+const START = document.getElementById('startBtn');
+const RESET = document.getElementById('resetBtn');
+const QUIZ = document.getElementById('quizArea');
+const REPORT = document.getElementById('reportArea');
+const useApiCheckbox = document.getElementById('useApi');
+const apiKeyInput = document.getElementById('apiKey');
+
+let state = {
+  questions: [],
+  answers: [],
+  startTime: null,
+  endTime: null,
+  cheated: false,
+  switchedCount: 0,
+  timerInterval: null
+};
+
+// ---------- Built-in question bank (small fallback). Extend as you like ----------
+const BUILTIN = {
+  javascript: [
+    {q:'What is the output of `console.log(typeof NaN);` ?', options:['"number"','"NaN"','"undefined"','"object"'], a:0},
+    {q:'Which method converts a JSON string to object in JS?', options:['JSON.parse()','JSON.stringify()','parseJSON()','toObject()'], a:0},
+    {q:'Which keyword declares a block-scoped variable?', options:['var','let','const','both let and const'], a:3},
+    {q:'What does === do?', options:['Type-coerces then compares','Strict equality (no type coercion)','Assigns value','None of the above'], a:1},
+    {q:'Which array method returns a new array by transforming each element?', options:['map','forEach','filter','reduce'], a:0}
+  ],
+  python: [
+    {q:'Which keyword defines a function in Python?', options:['function','def','fun','define'], a:1},
+    {q:'What is the output of `len([1,2,3])`?', options:['2','3','0','None'], a:1},
+    {q:'How do you start a comment in Python?', options:['//','/*','--','#'], a:3},
+    {q:'Which data type is immutable?', options:['list','dict','set','tuple'], a:3},
+    {q:'Which method adds an element to end of list?', options:['append','add','push','insert'], a:0}
+  ],
+  java: [
+    {q:'Which keyword is used to create a class in Java?', options:['struct','class','object','define'], a:1},
+    {q:'Which is the entry point of a standard Java application?', options:['public static void main(String[] args)','main()','start()','void main()'], a:0},
+    {q:'What type of inheritance does Java support directly?', options:['Multiple','Single and Multi-level','Hybrid','None'], a:1},
+    {q:'Which package contains Scanner class?', options:['java.io','java.util','java.lang','java.net'], a:1},
+    {q:'What does JVM stand for?', options:['Java Virtual Machine','Java Variable Method','Just Virtual Machine','None'], a:0}
+  ],
+  cpp: [
+    {q:'Which file extension is used for C++ source files?', options:['.c','.cpp','.java','.py'], a:1},
+    {q:'What operator is used to access a member of a pointer to struct/class? ', options:['.','->','::','*'], a:1},
+    {q:'Which is correct for C++ single-line comment?', options:['/* comment */','// comment','-- comment','## comment'], a:1},
+    {q:'Which header is required for std::vector?', options:['<vector>','<array>','<list>','<map>'], a:0},
+    {q:'Which keyword indicates constant variable?', options:['const','let','immutable','final'], a:0}
+  ],
+  html: [
+    {q:'Which tag defines a paragraph?', options:['<p>','<para>','<div>','<text>'], a:0},
+    {q:'Which attribute is used to link CSS file?', options:['href','src','link','rel'], a:0},
+    {q:'Which tag places metadata about the document?', options:['<meta>','<data>','<info>','<head>'], a:0},
+    {q:'How do you make a numbered list in HTML?', options:['<ul>','<ol>','<li>','<dl>'], a:1},
+    {q:'Which attribute specifies alternate text for images?', options:['alt','title','desc','text'], a:0}
+  ]
+};
+
+// ---------- Helper: fetch remote API (QuizAPI example) ----------
+async function fetchFromQuizApi(lang, amount, apiKey) {
+  // QuizAPI (quizapi.io) uses tags/topics like 'php','bash','linux' etc.
+  // Their endpoint for questions: https://quizapi.io/api/v1/questions?apiKey=YOUR_KEY&limit=10&tags=javascript
+  // This call may fail due to CORS depending on the server; if it fails, caller should fallback.
+  try {
+    const tag = lang; // use same token
+    const url = `https://quizapi.io/api/v1/questions?limit=${amount}&tags=${encodeURIComponent(tag)}`;
+    const res = await fetch(url, { headers: { 'X-Api-Key': apiKey }});
+    if (!res.ok) throw new Error('API fetch failed: ' + res.status);
+    const data = await res.json();
+    // Map to our internal shape: {q, options, a}
+    const mapped = data.map(item => {
+      // quizapi returns multiple answers as an object; pick first correct
+      const opts = [];
+      const keys = [];
+      if (item.answers){
+        for (const k of Object.keys(item.answers)) {
+          if (item.answers[k] !== null) opts.push(item.answers[k]);
+          keys.push(k);
+        }
+      }
+      // Determine correct index
+      let correctIndex = 0;
+      if (item.correct_answer) {
+        // We must find which option matches correct_answer text if provided
+        const ctxt = item.correct_answer;
+        const idx = opts.findIndex(x => x && x.includes(ctxt));
+        if (idx >= 0) correctIndex = idx;
+      }
+      // If no options given, create one from question + answer
+      if (opts.length === 0 && item.explanation) {
+        opts.push(item.explanation);
+      }
+      return { q: item.question || item.title || 'Question', options: opts.length ? opts : ['True','False'], a: correctIndex};
+    });
+    return mapped;
+  } catch (e) {
+    console.warn('fetchFromQuizApi failed', e);
+    throw e;
+  }
+}
+
+// ---------- Quiz flow ----------
+function startQuiz() {
+  REPORT.style.display='none';
+  QUIZ.innerHTML='';
+  QUIZ.style.display='block';
+  state.cheated=false;
+  state.switchedCount=0;
+  state.startTime = Date.now();
+
+  const lang = LANG.value;
+  const amount = Math.max(1, Math.min(20, parseInt(QCOUNT.value)||5));
+  const useApi = useApiCheckbox.checked;
+  const apiKey = apiKeyInput.value.trim();
+
+  // show loader
+  QUIZ.innerHTML = `<div class="small">Preparing ${amount} questions for <strong>${lang}</strong>... (if remote API chosen, CORS or invalid key may fallback)</div>`;
+
+  const doRender = (questions) => {
+    state.questions = questions.slice(0, amount);
+    state.answers = Array(state.questions.length).fill(null);
+    renderQuestions();
+    attachCheatHandlers();
+    startTimer();
+  };
+
+  if (useApi && apiKey) {
+    fetchFromQuizApi(lang, amount, apiKey)
+      .then(qs => {
+        if (!qs || !qs.length) throw new Error('No questions from remote API');
+        doRender(qs);
+      })
+      .catch(err => {
+        console.warn('API fetch failed, falling back to builtin bank', err);
+        // fallback to builtin
+        const pool = BUILTIN[lang] || BUILTIN.javascript;
+        // shuffle and pick
+        const picked = shuffleArray(pool).slice(0, amount);
+        doRender(picked);
+      });
+  } else {
+    // use builtin
+    const pool = BUILTIN[lang] || BUILTIN.javascript;
+    const picked = shuffleArray(pool).slice(0, amount);
+    // if bank smaller than amount, repeat randomizing
+    while (picked.length < amount) picked.push(...shuffleArray(pool));
+    doRender(picked.slice(0,amount));
+  }
+}
+
+function renderQuestions() {
+  QUIZ.innerHTML = '';
+  const header = document.createElement('div');
+  header.innerHTML = `<div class="small">Started at: ${new Date(state.startTime).toLocaleString()}</div><div id="timeLeft" class="small" style="margin-top:6px">Elapsed: 0s</div>`;
+  QUIZ.appendChild(header);
+
+  state.questions.forEach((qObj, idx) => {
+    const qdiv = document.createElement('div');
+    qdiv.className = 'question';
+    const number = `<strong>Q${idx+1}.</strong> `;
+    const qhtml = typeof qObj.q === 'string' ? qObj.q : JSON.stringify(qObj.q);
+    qdiv.innerHTML = `${number}${qhtml}`;
+    // if code block detected, wrap in <pre>
+    if (qhtml.includes('`') || qhtml.includes('console') || qhtml.includes('def ') || qhtml.includes('{')) {
+      const pre = document.createElement('pre');
+      pre.textContent = qhtml.replace(/`/g,'');
+      qdiv.innerHTML = `<strong>Q${idx+1}.</strong>`;
+      qdiv.appendChild(pre);
+    }
+    const optsDiv = document.createElement('div');
+    optsDiv.className = 'options';
+    (qObj.options || []).forEach((opt, oi) => {
+      const id = `q_${idx}_o_${oi}`;
+      const label = document.createElement('label');
+      label.className = 'option';
+      label.innerHTML = `<input type="radio" name="q_${idx}" id="${id}" value="${oi}"/> ${opt}`;
+      optsDiv.appendChild(label);
+      label.querySelector('input').addEventListener('change', () => {
+        state.answers[idx] = parseInt(oi);
+      });
+    });
+    qdiv.appendChild(optsDiv);
+    QUIZ.appendChild(qdiv);
+  });
+
+  const submitBtn = document.createElement('button');
+  submitBtn.textContent = 'Submit Quiz';
+  submitBtn.addEventListener('click', submitQuiz);
+  QUIZ.appendChild(submitBtn);
+}
+
+function submitQuiz(forceCheated=false) {
+  // stop timer and handlers
+  stopTimer();
+  detachCheatHandlers();
+  state.endTime = Date.now();
+  if (forceCheated) state.cheated = true;
+
+  // grade
+  let score = 0;
+  const details = state.questions.map((q, idx) => {
+    const given = state.answers[idx];
+    const correct = typeof q.a === 'number' ? q.a : 0;
+    const ok = given === correct;
+    if (ok) score++;
+    return { index: idx+1, question: q.q, options: q.options, given, correct, ok };
+  });
+
+  const total = state.questions.length;
+  const durationSec = Math.round((state.endTime - state.startTime)/1000);
+
+  // render report
+  QUIZ.style.display='none';
+  REPORT.style.display='block';
+  REPORT.innerHTML = '';
+  REPORT.innerHTML += `<div style="display:flex;justify-content:space-between;align-items:center"><h2>Report Card</h2><div class="small">Generated: ${new Date().toLocaleString()}</div></div>`;
+  REPORT.innerHTML += `<div class="small">Language: <strong>${LANG.value}</strong> &nbsp; | &nbsp; Questions: <strong>${total}</strong> &nbsp; | &nbsp; Time: <strong>${durationSec}s</strong></div>`;
+  if (state.cheated) {
+    REPORT.innerHTML += `<div class="cheated" style="margin-top:8px">EXAM FLAGGED: CHEATING DETECTED — exam closed.</div>`;
+  } else {
+    REPORT.innerHTML += `<div style="margin-top:8px"><strong>Score: ${score} / ${total} (${Math.round(score/total*100)}%)</strong></div>`;
+  }
+
+  // detailed listing
+  const dl = document.createElement('div');
+  dl.style.marginTop='12px';
+  details.forEach(d => {
+    const el = document.createElement('div');
+    el.style.padding='8px';
+    el.style.borderBottom='1px solid #eee';
+    const qtext = (typeof d.question === 'string') ? d.question : JSON.stringify(d.question);
+    el.innerHTML = `<div><strong>Q${d.index}.</strong> ${escapeHtml(stripBackticks(qtext))}</div>
+      <div class="small">Your answer: ${d.given===null ? '<em>Not answered</em>' : escapeHtml(d.options[d.given] || String(d.given))} &nbsp; | &nbsp; Correct: ${escapeHtml(d.options[d.correct] || String(d.correct))} ${d.ok ? ' <span style="color:green">✔</span>' : ' <span style="color:#aa0000">✖</span>'}</div>`;
+    dl.appendChild(el);
+  });
+  REPORT.appendChild(dl);
+
+  const exportBtn = document.createElement('button');
+  exportBtn.textContent = 'Export JSON Report';
+  exportBtn.style.marginTop='12px';
+  exportBtn.addEventListener('click', () => {
+    const payload = { generatedAt: new Date().toISOString(), lang: LANG.value, total, durationSec, cheated: state.cheated, score, details };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href=url; a.download = `report_${LANG.value}_${Date.now()}.json`; a.click();
+    URL.revokeObjectURL(url);
+  });
+  REPORT.appendChild(exportBtn);
+
+  const restart = document.createElement('button');
+  restart.textContent = 'Take another quiz';
+  restart.style.marginLeft='8px';
+  restart.addEventListener('click', resetAll);
+  REPORT.appendChild(restart);
+
+  // Save to localStorage (optional)
+  try {
+    const history = JSON.parse(localStorage.getItem('quiz_history_v1') || '[]');
+    history.unshift({time:Date.now(), lang:LANG.value, total, durationSec, cheated: state.cheated, score});
+    localStorage.setItem('quiz_history_v1', JSON.stringify(history.slice(0,50)));
+  } catch(e){}
+}
+
+function resetAll() {
+  state = { questions: [], answers: [], startTime: null, endTime: null, cheated:false, switchedCount:0, timerInterval:null};
+  QUIZ.innerHTML=''; QUIZ.style.display='none';
+  REPORT.innerHTML=''; REPORT.style.display='none';
+  detachCheatHandlers();
+}
+
+function shuffleArray(arr){ return arr.map(a=>[Math.random(),a]).sort((x,y)=>x[0]-y[0]).map(x=>x[1]); }
+function escapeHtml(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function stripBackticks(s){ return String(s).replace(/`/g,''); }
+
+// ---------- Cheating detection ----------
+function onVisibilityChange() {
+  if (document.hidden || document.visibilityState === 'hidden') {
+    state.switchedCount++;
+    handleCheatEvent('visibilitychange-hidden');
+  }
+}
+function onBlur() {
+  state.switchedCount++;
+  handleCheatEvent('window-blur');
+}
+function handleCheatEvent(evt) {
+  // Immediately end exam and mark cheated
+  if (state.startTime && !state.endTime) {
+    // Mark cheated and auto-submit
+    state.cheated = true;
+    alert('Cheating detected ('+evt+'). The exam will end and be marked as CHEATED.');
+    submitQuiz(true);
+  }
+}
+function attachCheatHandlers() {
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('blur', onBlur);
+  // optionally disable contextmenu and copy during exam
+  document.addEventListener('contextmenu', blockContext);
+  document.addEventListener('copy', blockCopy);
+}
+function detachCheatHandlers() {
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  window.removeEventListener('blur', onBlur);
+  document.removeEventListener('contextmenu', blockContext);
+  document.removeEventListener('copy', blockCopy);
+}
+function blockContext(e){ if (state.startTime && !state.endTime) { e.preventDefault(); } }
+function blockCopy(e){ if (state.startTime && !state.endTime) { e.preventDefault(); } }
+
+// ---------- Timer ----------
+function startTimer() {
+  const el = document.getElementById('timeLeft');
+  if (!el) return;
+  state.timerInterval = setInterval(()=> {
+    const sec = Math.round((Date.now()-state.startTime)/1000);
+    el.textContent = `Elapsed: ${sec}s`;
+  }, 500);
+}
+function stopTimer() {
+  if (state.timerInterval) { clearInterval(state.timerInterval); state.timerInterval=null; }
+}
+
+// ---------- UI wiring ----------
+START.addEventListener('click', () => {
+  START.disabled = true;
+  START.classList.add('disabled');
+  setTimeout(()=>{ START.disabled=false; START.classList.remove('disabled'); }, 800);
+  startQuiz();
+});
+RESET.addEventListener('click', resetAll);
+
+// Prevent accidental reload during active test
+window.addEventListener('beforeunload', (e)=> {
+  if (state.startTime && !state.endTime) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
+</script>
+</body>
+</html>
